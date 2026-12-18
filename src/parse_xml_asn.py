@@ -1,3 +1,4 @@
+
 # ============================================================
 # Script Name   : parse_xml_asn.py
 # Objective     : Parse hierarchical XML supplier ASN,
@@ -14,17 +15,15 @@
 # ============================================================
 # PSEUDOCODE
 # ============================================================
-# 1. Initialize project-based timestamped logging.
-# 2. Read external configuration.
-# 3. Establish PostgreSQL connection.
-# 4. Initialize staging tables.
-# 5. Parse incoming XML document.
-# 6. Extract root attributes and shipment header.
-# 7. Flatten nested shipment line items.
-# 8. Calculate shipment valuation.
-# 9. Load records into PostgreSQL.
-# 10. Validate persisted records and valuation.
-# 11. Release resources and log completion time.
+# 1. Initialize logging and read configuration.
+# 2. Establish PostgreSQL connection.
+# 3. Initialize staging tables.
+# 4. Parse incoming XML document.
+# 5. Extract root attributes and shipment header.
+# 6. Flatten nested items and calculate shipment valuation.
+# 7. Load records into PostgreSQL.
+# 8. Validate and display database records.
+# 9. Release resources and log completion time.
 # ============================================================
 
 
@@ -54,7 +53,7 @@ import pandas as pd
 
 # NEW MODULE: ElementTree
 # Built-in Python module for parsing and traversing XML.
-# ET is an alias for the ElementTree module.
+# ET is an alias for ElementTree.
 
 import xml.etree.ElementTree as ET
 
@@ -86,7 +85,7 @@ base_dir = Path(__file__).resolve().parent.parent
 
 project_folder_name = base_dir.name
 
-# Retrieve the current script name.
+# Retrieve the current Python script name.
 
 script_name = Path(__file__).name
 
@@ -94,40 +93,27 @@ script_name = Path(__file__).name
 
 config_path = base_dir / "config" / "settings.ini"
 
-# Initialize the standard project log directory.
+# Initialize the project log directory.
 
 log_directory = base_dir / "logs"
 
 # mkdir() creates a directory.
 # parents=True creates missing parent directories.
-# exist_ok=True avoids an error if the directory exists.
+# exist_ok=True avoids errors if the directory exists.
 
 log_directory.mkdir(
     parents=True,
     exist_ok=True
 )
 
-# User-defined variable for the combined log file.
+# Use the same permanent log file as the JSON parser.
 
 log_file = log_directory / "json_xml_parser.log"
 
-# now() returns the current date and time.
-# strftime() converts datetime into a formatted string.
-# %f represents microseconds.
-
-timestamp = datetime.now().strftime(
-    "%Y%m%d_%H%M%S_%f"
-)
-
-# Construct project-based timestamped log filename.
-
-timestamped_log = log_directory / (
-    f"{project_folder_name}_{timestamp}.log"
-)
-
 # basicConfig() configures the logging system.
-# %(message)s displays only the actual message.
-# FileHandler writes logs into files.
+# %(message)s displays only the actual log message.
+# FileHandler writes logs into the specified file.
+# mode="a" preserves previous execution history.
 # StreamHandler displays logs in the terminal.
 
 logging.basicConfig(
@@ -136,10 +122,7 @@ logging.basicConfig(
     handlers=[
         logging.FileHandler(
             log_file,
-            encoding="utf-8"
-        ),
-        logging.FileHandler(
-            timestamped_log,
+            mode="a",
             encoding="utf-8"
         ),
         logging.StreamHandler(sys.stdout)
@@ -153,21 +136,19 @@ logging.basicConfig(
 
 # USER-DEFINED FUNCTION
 # Purpose: Parse and validate the incoming XML document.
-# xml_input_file is a user-defined parameter.
+# xml_input_file is a user-defined function parameter.
 
 def read_xml_file(xml_input_file):
 
     try:
 
         # NEW FUNCTION: ET.parse()
-        # Reads an XML file and creates an ElementTree object.
-        # tree is a user-defined variable.
+        # Reads XML and creates an ElementTree object.
 
         tree = ET.parse(xml_input_file)
 
         # NEW METHOD: getroot()
         # Returns the top-level XML element.
-        # root is a user-defined variable.
 
         root = tree.getroot()
 
@@ -180,10 +161,13 @@ def read_xml_file(xml_input_file):
                 f"Unexpected XML root tag: {root.tag}"
             )
 
+        logging.info(
+            f"XML root element: {root.tag}"
+        )
+
         return root
 
-    # NEW EXCEPTION CLASS: ET.ParseError
-    # Handles malformed XML syntax.
+    # ET.ParseError handles malformed XML syntax.
 
     except ET.ParseError as error:
 
@@ -214,7 +198,6 @@ def extract_asn_header(root):
 
     # NEW METHOD: XML Element.get()
     # Retrieves an attribute from an XML element.
-    # Returns None if the attribute does not exist.
 
     asn_id = root.get("asn_id")
 
@@ -222,7 +205,6 @@ def extract_asn_header(root):
 
     # NEW METHOD: find()
     # Finds the first matching child element.
-    # Returns None if the element is not found.
 
     shipment_header = root.find(
         "ShipmentHeader"
@@ -242,8 +224,7 @@ def extract_asn_header(root):
         "dispatch_date"
     )
 
-    # all() is a built-in Python function.
-    # Returns True if all supplied values are truthy.
+    # all() checks whether all supplied values are truthy.
 
     if not all([
         asn_id,
@@ -273,16 +254,15 @@ def extract_asn_header(root):
         "dispatch_date": dispatch_date
     }
 
-    logging.info(
-        f"ASN ID: {asn_id}"
+    # Convert the header dictionary into a one-row DataFrame.
+
+    header_df = pd.DataFrame(
+        [header_data]
     )
 
     logging.info(
-        f"Supplier: {supplier_name}"
-    )
-
-    logging.info(
-        f"Dispatch date: {dispatch_date}"
+        "\nASN Header Details:\n%s\n",
+        header_df.to_string(index=False)
     )
 
     return header_data
@@ -298,15 +278,14 @@ def extract_asn_header(root):
 
 def flatten_xml_items(root, header_data):
 
-    # User-defined empty list for flattened records.
+    # User-defined list for flattened records.
 
     flattened_records = []
 
     # NEW METHOD: findall()
-    # Returns a list of all matching XML elements.
+    # Returns all matching XML elements.
 
-    # NEW CONCEPT: Relative XPath
-    # "." represents the current element.
+    # NEW CONCEPT: Relative XPath.
     # "./Items/Item" selects Item elements inside Items.
 
     items = root.findall(
@@ -394,8 +373,7 @@ def flatten_xml_items(root, header_data):
         # BUSINESS RULE:
         # Line valuation = Shipped quantity * Unit cost.
 
-        # round() is a built-in Python function.
-        # Rounds the result to two decimal places.
+        # round() rounds the result to two decimal places.
 
         line_total_usd = round(
             shipped_vials * unit_cost_usd,
@@ -404,7 +382,6 @@ def flatten_xml_items(root, header_data):
 
         # RELATIONAL FLATTENING:
         # Combine parent ASN metadata with child item details.
-        # record is a user-defined dictionary.
 
         record = {
             "asn_id": header_data["asn_id"],
@@ -422,7 +399,6 @@ def flatten_xml_items(root, header_data):
         flattened_records.append(record)
 
     # DataFrame() converts dictionaries into rows and columns.
-    # flattened_df is a user-defined DataFrame variable.
 
     flattened_df = pd.DataFrame(
         flattened_records
@@ -436,8 +412,7 @@ def flatten_xml_items(root, header_data):
             "No flattened XML records available"
         )
 
-    # sum() is a Pandas Series method.
-    # Calculates the total of a column.
+    # sum() calculates the total of a column.
 
     total_vials = int(
         flattened_df["shipped_vials"].sum()
@@ -448,6 +423,31 @@ def flatten_xml_items(root, header_data):
         2
     )
 
+    # to_string() converts the complete DataFrame
+    # into a formatted table.
+
+    logging.info(
+        "\nFlattened XML Shipment Records:\n%s\n",
+        flattened_df.to_string(index=False)
+    )
+
+    # Display shipment valuation separately.
+
+    valuation_df = flattened_df[
+        [
+            "drug_code",
+            "batch_no",
+            "shipped_vials",
+            "unit_cost_usd",
+            "line_total_usd"
+        ]
+    ]
+
+    logging.info(
+        "\nShipment Line Valuation:\n%s\n",
+        valuation_df.to_string(index=False)
+    )
+
     logging.info(
         f"Total line items: {len(flattened_df)}"
     )
@@ -456,9 +456,7 @@ def flatten_xml_items(root, header_data):
         f"Total shipped vials: {total_vials}"
     )
 
-    # NEW FORMATTING: :,.2f
-    # Comma adds thousands separators.
-    # .2f displays two decimal places.
+    # :,.2f displays thousands separators and two decimals.
 
     logging.info(
         f"Total ASN valuation: USD {total_asn_value:,.2f}"
@@ -479,6 +477,7 @@ def persist_xml_data(conn, flattened_df):
 
     # TRUNCATE removes existing staging records.
     # RESTART IDENTITY resets the serial ID sequence.
+    # This prevents duplicate records during reruns.
 
     conn.exec_driver_sql(
         """
@@ -487,7 +486,7 @@ def persist_xml_data(conn, flattened_df):
         """
     )
 
-    # to_sql() is a Pandas DataFrame method.
+    # to_sql() inserts DataFrame records into PostgreSQL.
     # append inserts into the existing table.
     # index=False excludes the DataFrame index.
     # method="multi" inserts multiple rows together.
@@ -500,17 +499,21 @@ def persist_xml_data(conn, flattened_df):
         method="multi"
     )
 
+    logging.info(
+        f"Records inserted: {len(flattened_df)}"
+    )
+
 
 # ------------------------------------------------------------
-# Database validation
+# Database validation and output display
 # ------------------------------------------------------------
 
 # USER-DEFINED FUNCTION
-# Purpose: Verify persisted records and shipment valuation.
+# Purpose: Verify database records and shipment valuation.
 
 def validate_xml_data(conn, flattened_df):
 
-    # scalar_one() retrieves exactly one scalar result.
+    # scalar_one() retrieves exactly one scalar SQL result.
 
     loaded_count = conn.exec_driver_sql(
         """
@@ -569,8 +572,7 @@ def validate_xml_data(conn, flattened_df):
             "XML shipment quantity mismatch"
         )
 
-    # Verify database valuation.
-    # float() converts the PostgreSQL Decimal result.
+    # Verify persisted shipment valuation.
 
     if (
         round(float(total_asn_value), 2)
@@ -581,8 +583,49 @@ def validate_xml_data(conn, flattened_df):
             "XML database valuation mismatch"
         )
 
+    # NEW FUNCTION: pd.read_sql_query()
+    # Executes SQL and converts the result into a DataFrame.
+
+    database_df = pd.read_sql_query(
+        """
+        SELECT *
+        FROM stg_xml_supplier_asn
+        ORDER BY asn_line_id
+        """,
+        con=conn
+    )
+
     logging.info(
-        f"Total records loaded: {loaded_count}"
+        "\nDatabase Table: stg_xml_supplier_asn\n%s\n",
+        database_df.to_string(index=False)
+    )
+
+    # Generate shipment summary directly from PostgreSQL.
+
+    summary_df = pd.read_sql_query(
+        """
+        SELECT
+            asn_id,
+            supplier_name,
+            COUNT(*) AS total_line_items,
+            SUM(shipped_vials) AS total_vials,
+            SUM(line_total_usd) AS total_asn_value
+        FROM stg_xml_supplier_asn
+        GROUP BY
+            asn_id,
+            supplier_name
+        ORDER BY asn_id
+        """,
+        con=conn
+    )
+
+    logging.info(
+        "\nSupplier ASN Summary:\n%s\n",
+        summary_df.to_string(index=False)
+    )
+
+    logging.info(
+        f"Total records validated: {loaded_count}"
     )
 
     logging.info(
@@ -603,20 +646,31 @@ def validate_xml_data(conn, flattened_df):
 
 def main():
 
-    # User-defined variables.
-    # current_step identifies the executing step.
+    # engine=None indicates that no engine exists yet.
+    # current_step identifies the currently executing step.
 
     engine = None
 
     current_step = 1
 
+    # now() returns the current date and time.
+    # strftime() converts datetime into a formatted string.
+
     start_time = datetime.now().strftime(
         "%d/%m/%Y %H:%M:%S"
     )
 
+    logging.info("\n" + "=" * 100)
+
     logging.info(
-        f"\n{script_name} started at {start_time}"
+        f"Project: {project_folder_name}"
     )
+
+    logging.info(
+        f"{script_name} started at {start_time}"
+    )
+
+    logging.info("=" * 100)
 
     try:
 
@@ -629,11 +683,12 @@ def main():
         )
 
         # ConfigParser() creates a configuration reader.
-        # interpolation=None allows literal % characters.
 
         config = configparser.ConfigParser(
             interpolation=None
         )
+
+        # read() reads the external INI file.
 
         if not config.read(
             config_path,
@@ -654,11 +709,11 @@ def main():
             base_dir / config["paths"]["sql_init_file"]
         )
 
-        # Verify the configured combined log path.
-
         configured_log_file = (
             base_dir / config["paths"]["log_file"]
         )
+
+        # Verify that both scripts use the same log file.
 
         if configured_log_file.resolve() != log_file.resolve():
 
@@ -725,13 +780,13 @@ def main():
             "\nstep_3: Initializing staging tables started."
         )
 
-        # read_text() reads the SQL file as a string.
+        # read_text() reads SQL file content as a string.
 
         sql_script = sql_init_file.read_text(
             encoding="utf-8"
         )
 
-        # Validate that the SQL file is not empty.
+        # strip() removes surrounding whitespace.
 
         if not sql_script.strip():
 
@@ -739,7 +794,7 @@ def main():
                 "SQL initialization file is empty"
             )
 
-        # Execute SQL within a managed transaction.
+        # engine.begin() starts a managed transaction.
 
         with engine.begin() as conn:
 
@@ -809,18 +864,17 @@ def main():
         # Database loading and validation
         # ----------------------------------------------------
 
-        # Loading and validation occur within the
-        # same atomic transaction.
-        # An exception automatically rolls back loading.
+        current_step = 7
+
+        logging.info(
+            "\nstep_7: Loading records into "
+            "stg_xml_supplier_asn started."
+        )
+
+        # Loading and validation occur within one transaction.
+        # An exception automatically rolls back the transaction.
 
         with engine.begin() as conn:
-
-            current_step = 7
-
-            logging.info(
-                "\nstep_7: Loading records into "
-                "stg_xml_supplier_asn started."
-            )
 
             persist_xml_data(
                 conn,
@@ -858,6 +912,12 @@ def main():
             f"step_{current_step} failed: {error}"
         )
 
+        if current_step in (7, 8):
+
+            logging.error(
+                "Database loading did not complete successfully."
+            )
+
         logging.error(
             f"{script_name} failed at "
             f"{datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"
@@ -880,7 +940,7 @@ def main():
 
 if __name__ == "__main__":
 
-    # exit_code is a user-defined variable.
+    # exit_code stores the execution status.
 
     exit_code = main()
 
@@ -888,7 +948,9 @@ if __name__ == "__main__":
 
         logging.info(
             f"\n{script_name} completed at "
-            f"{datetime.now().strftime('%d/%m/%Y %H:%M:%S')}\n"
+            f"{datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"
         )
+
+    logging.info("=" * 100)
 
     sys.exit(exit_code)
