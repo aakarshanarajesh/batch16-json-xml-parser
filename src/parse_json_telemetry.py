@@ -14,18 +14,16 @@
 # ============================================================
 # PSEUDOCODE
 # ============================================================
-# 1. Import required libraries.
+# 1. Initialize project-based timestamped logging.
 # 2. Read external configuration.
-# 3. Initialize project-based timestamped logging.
-# 4. Establish PostgreSQL connection.
-# 5. Initialize database staging tables.
-# 6. Read JSON data with exception handling.
-# 7. Extract shipment metadata and nested sensor readings.
-# 8. Flatten nested JSON into relational records.
-# 9. Apply cold-chain compliance rules.
-# 10. Truncate and reload the JSON staging table.
-# 11. Verify persisted records and excursion counts.
-# 12. Log execution summary and release resources.
+# 3. Establish PostgreSQL connection.
+# 4. Initialize staging tables.
+# 5. Read and validate JSON payload.
+# 6. Flatten nested shipment and sensor records.
+# 7. Apply temperature compliance rules.
+# 8. Load records into PostgreSQL.
+# 9. Validate persisted records.
+# 10. Release resources and log completion time.
 # ============================================================
 
 
@@ -47,31 +45,31 @@ import sys
 # Built-in module for mathematical validation.
 import math
 
-# Built-in module for recording execution details.
+# Built-in module for execution logging.
 import logging
 
-# Built-in module for reading configuration files.
+# Built-in module for reading INI configuration files.
 import configparser
 
 # External library for tabular data processing.
 # pd is an alias for pandas.
 import pandas as pd
 
-# Path class is used for filesystem path management.
+# Path class manages filesystem paths.
 from pathlib import Path
 
-# datetime class is used for timestamp generation.
+# datetime class handles dates and timestamps.
 from datetime import datetime
 
 # SQLAlchemy function for database connectivity.
 from sqlalchemy import create_engine
 
-# SQLAlchemy class for constructing connection URLs.
+# SQLAlchemy class for constructing database URLs.
 from sqlalchemy.engine import URL
 
 
 # ------------------------------------------------------------
-# Configuration and logging setup
+# Project path and logging initialization
 # ------------------------------------------------------------
 
 # base_dir is a user-defined variable.
@@ -81,88 +79,51 @@ from sqlalchemy.engine import URL
 
 base_dir = Path(__file__).resolve().parent.parent
 
-
 # name is a Path property that returns the folder name.
-
 project_folder_name = base_dir.name
 
+# Retrieve the current Python script name.
+script_name = Path(__file__).name
 
-# Construct the configuration file path.
-
+# User-defined configuration file path.
 config_path = base_dir / "config" / "settings.ini"
 
+# Initialize the standard project log directory.
+# Logging is initialized before reading configuration
+# so that configuration failures can also be recorded.
 
-# ConfigParser() creates a configuration reader object.
-# interpolation=None prevents special characters such as %
-# in passwords from being interpreted as placeholders.
+log_directory = base_dir / "logs"
 
-config = configparser.ConfigParser(interpolation=None)
-
-
-# read() is a ConfigParser method used to read INI files.
-
-if not config.read(config_path, encoding="utf-8"):
-
-    raise FileNotFoundError(
-        f"Configuration file not found: {config_path}"
-    )
-
-
-# Extract configured file paths.
-# All the variables below are user-defined.
-
-json_input_file = (
-    base_dir / config["paths"]["json_input_file"]
-)
-
-sql_init_file = (
-    base_dir / config["paths"]["sql_init_file"]
-)
-
-log_file = (
-    base_dir / config["paths"]["log_file"]
-)
-
-
-# mkdir() is a Path method for creating directories.
+# mkdir() creates a directory.
 # parents=True creates missing parent directories.
-# exist_ok=True avoids an error if the directory exists.
+# exist_ok=True prevents errors if the directory exists.
 
-log_file.parent.mkdir(
-    parents=True,
-    exist_ok=True
-)
+log_directory.mkdir(parents=True, exist_ok=True)
 
+# User-defined variable for the combined log file.
+log_file = log_directory / "json_xml_parser.log"
 
 # now() returns the current date and time.
 # strftime() converts datetime into a formatted string.
-# %Y = Year, %m = Month, %d = Day.
-# %H = Hour, %M = Minute, %S = Second.
-# %f = Microseconds.
+# %f represents microseconds.
 
 timestamp = datetime.now().strftime(
     "%Y%m%d_%H%M%S_%f"
 )
 
-
-# Create a timestamped log filename using the project name.
-
-timestamped_log = log_file.parent / (
+# Construct the project-based timestamped log filename.
+timestamped_log = log_directory / (
     f"{project_folder_name}_{timestamp}.log"
 )
 
-
 # basicConfig() configures the logging system.
-# FileHandler writes log messages into files.
-# StreamHandler displays messages in the terminal.
-# INFO records informational messages and higher levels.
+# %(message)s displays only the actual message.
+# FileHandler writes logs into files.
+# StreamHandler displays logs in the terminal.
 
 logging.basicConfig(
     level=logging.INFO,
-    format=(
-        f"{project_folder_name} | "
-        "%(asctime)s | %(levelname)s | %(message)s"
-    ),
+    format="%(message)s",
     handlers=[
         logging.FileHandler(
             log_file,
@@ -177,210 +138,43 @@ logging.basicConfig(
 )
 
 
-logging.info("=" * 70)
-logging.info("JSON COLD-CHAIN TELEMETRY PIPELINE STARTED")
-logging.info("=" * 70)
-
-logging.info("STEP 1: CONFIGURATION AND LOGGING SETUP")
-
-
-# Extract database credentials.
-# These are user-defined variables.
-
-host = config["database"]["host"]
-port = config["database"]["port"]
-dbname = config["database"]["dbname"]
-user = config["database"]["user"]
-password = config["database"]["password"]
-
-
-# getfloat() is a ConfigParser method.
-# It retrieves configuration values as floating-point numbers.
-
-min_safe_temp_c = config.getfloat(
-    "compliance",
-    "min_safe_temp_c"
-)
-
-max_safe_temp_c = config.getfloat(
-    "compliance",
-    "max_safe_temp_c"
-)
-
-
-# isfinite() is a math module function.
-# It checks whether a number is finite.
-# It rejects invalid values such as NaN and infinity.
-
-if (
-    not math.isfinite(min_safe_temp_c)
-    or not math.isfinite(max_safe_temp_c)
-    or min_safe_temp_c > max_safe_temp_c
-):
-
-    logging.error("Invalid temperature thresholds")
-    sys.exit(1)
-
-
-logging.info("Configuration loaded successfully")
-
-logging.info(
-    "Project folder: %s",
-    project_folder_name
-)
-
-logging.info(
-    "Timestamped log file: %s",
-    timestamped_log.name
-)
-
-logging.info(
-    "Minimum safe temperature: %.2f C",
-    min_safe_temp_c
-)
-
-logging.info(
-    "Maximum safe temperature: %.2f C",
-    max_safe_temp_c
-)
-
-
 # ------------------------------------------------------------
-# Database connection and schema initialization
-# ------------------------------------------------------------
-
-logging.info("STEP 2: DATABASE CONNECTION")
-
-
-# URL.create() is a SQLAlchemy method.
-# It constructs the database connection URL safely.
-
-database_url = URL.create(
-    drivername="postgresql+psycopg2",
-    username=user,
-    password=password,
-    host=host,
-    port=int(port),
-    database=dbname
-)
-
-
-# engine is a user-defined variable.
-# None indicates that the engine is not yet initialized.
-
-engine = None
-
-try:
-
-    # create_engine() creates a SQLAlchemy engine object.
-
-    engine = create_engine(database_url)
-
-
-    # connect() establishes a database connection.
-    # with automatically manages the connection.
-
-    with engine.connect() as conn:
-
-        logging.info(
-            "PostgreSQL connection established successfully"
-        )
-
-
-    logging.info("STEP 3: SCHEMA INITIALIZATION")
-
-
-    # read_text() is a Path method.
-    # It reads the contents of a file as a string.
-
-    sql_script = sql_init_file.read_text(
-        encoding="utf-8"
-    )
-
-
-    # strip() removes leading and trailing whitespace.
-    # Validate that the SQL file is not empty.
-
-    if not sql_script.strip():
-
-        raise ValueError(
-            "SQL initialization file is empty"
-        )
-
-
-    # engine.begin() starts a managed transaction.
-    # exec_driver_sql() executes raw SQL statements.
-
-    with engine.begin() as conn:
-
-        conn.exec_driver_sql(sql_script)
-
-
-    logging.info(
-        "Both staging tables initialized successfully"
-    )
-
-
-except Exception:
-
-    # exception() records the error along with its traceback.
-
-    logging.exception(
-        "Database initialization failed"
-    )
-
-
-    # dispose() releases database connection resources.
-
-    if engine is not None:
-
-        engine.dispose()
-
-
-    # sys.exit(1) terminates execution with failure status.
-
-    sys.exit(1)
-
-
-# ------------------------------------------------------------
-# Safe JSON ingestion and exception handling
+# Safe JSON ingestion
 # ------------------------------------------------------------
 
 # USER-DEFINED FUNCTION
 # Purpose: Read and validate the incoming JSON file.
+# json_input_file is a user-defined function parameter.
 
-def read_json_file():
+def read_json_file(json_input_file):
 
     try:
 
         # open() is a Path method for opening files.
         # "r" represents read mode.
-        # with automatically closes the file after reading.
+        # with automatically closes the file.
 
         with json_input_file.open(
             mode="r",
             encoding="utf-8"
         ) as file:
 
-            # NEW CONCEPT: json.load()
-            # Reads JSON data from a file and converts it
-            # into Python objects such as lists and dictionaries.
-            # json_data is a user-defined variable.
+            # NEW METHOD: json.load()
+            # Reads JSON from a file and converts it
+            # into Python lists and dictionaries.
 
             json_data = json.load(file)
 
-
         # isinstance() is a built-in Python function.
-        # It checks whether an object belongs to a given type.
+        # Checks whether an object belongs to a given type.
 
         if not isinstance(json_data, list):
 
             raise ValueError(
-                "JSON payload must contain a list of shipments"
+                "JSON payload must contain a list"
             )
 
-
-        # Check whether the JSON list is empty.
+        # Validate that the list is not empty.
 
         if not json_data:
 
@@ -388,66 +182,49 @@ def read_json_file():
                 "JSON payload contains no shipments"
             )
 
+        # len() returns the number of elements.
 
         logging.info(
-            "JSON file loaded successfully: %s",
-            json_input_file.name
-        )
-
-
-        # len() is a built-in Python function.
-        # It returns the number of elements.
-
-        logging.info(
-            "Total shipments received: %d",
-            len(json_data)
+            f"Total shipments received: {len(json_data)}"
         )
 
         return json_data
 
-
-    # NEW CONCEPT: JSONDecodeError
-    # Exception class used to handle malformed JSON syntax.
+    # NEW EXCEPTION CLASS: JSONDecodeError
+    # Handles malformed JSON syntax.
 
     except json.JSONDecodeError as error:
 
         logging.error(
-            "Malformed JSON payload: %s",
-            error
+            f"Malformed JSON payload: {error}"
         )
 
-
-        # raise forwards the exception to the calling function.
-
+        # raise forwards the exception to main().
         raise
-
 
     except FileNotFoundError:
 
         logging.error(
-            "JSON input file not found: %s",
-            json_input_file
+            f"JSON file not found: {json_input_file}"
         )
 
         raise
 
 
 # ------------------------------------------------------------
-# Relational flattening of nested JSON
+# Relational flattening
 # ------------------------------------------------------------
 
 # USER-DEFINED FUNCTION
 # Purpose: Convert nested shipment readings into rows.
-# json_data is a user-defined function parameter.
+# json_data is a user-defined parameter.
 
 def flatten_json_data(json_data):
 
-    # User-defined empty list to store flattened records.
-
+    # User-defined empty list for flattened records.
     flattened_records = []
 
-
-    # Iterate through each shipment.
+    # Outer loop processes each shipment.
     # item is a user-defined loop variable.
 
     for item in json_data:
@@ -458,24 +235,21 @@ def flatten_json_data(json_data):
                 "Invalid shipment object"
             )
 
-
-        # NEW CONCEPT: Dictionary get()
+        # NEW METHOD: Dictionary get()
         # Retrieves a value using its key.
-        # Returns None by default if the key is missing.
+        # Returns None if the key does not exist.
 
         shipment_id = item.get("shipment_id")
 
-
         # NEW CONCEPT: Nested dictionary extraction.
-        # or {} provides an empty dictionary if the
-        # carrier or route value is missing or None.
+        # or {} provides an empty dictionary when
+        # the original value is missing or None.
 
         carrier = item.get("carrier") or {}
 
         route = item.get("route") or {}
 
-
-        # Validate that nested objects are dictionaries.
+        # Validate nested dictionary types.
 
         if (
             not isinstance(carrier, dict)
@@ -486,18 +260,18 @@ def flatten_json_data(json_data):
                 f"Invalid carrier or route: {shipment_id}"
             )
 
-
-        # Extract shipment-level metadata.
+        # Extract parent shipment metadata.
         # These are user-defined variables.
 
         carrier_name = carrier.get("name")
 
         origin_hub = route.get("origin_hub")
 
-        destination_site = route.get("destination_site")
+        destination_site = route.get(
+            "destination_site"
+        )
 
-
-        # all() is a built-in Python function.
+        # all() is a built-in function.
         # Returns True if all supplied values are truthy.
 
         if not all([
@@ -511,12 +285,10 @@ def flatten_json_data(json_data):
                 f"Missing shipment metadata: {shipment_id}"
             )
 
-
         # Retrieve the nested readings list.
-        # or [] provides an empty list if readings is missing.
+        # or [] provides an empty list if missing.
 
         readings = item.get("readings") or []
-
 
         if not isinstance(readings, list):
 
@@ -524,24 +296,14 @@ def flatten_json_data(json_data):
                 f"Invalid readings list: {shipment_id}"
             )
 
-
         if not readings:
 
             raise ValueError(
                 f"No readings found: {shipment_id}"
             )
 
-
-        logging.info(
-            "Processing shipment %s with %d readings",
-            shipment_id,
-            len(readings)
-        )
-
-
         # NEW CONCEPT: Nested loop.
-        # Outer loop processes shipments.
-        # Inner loop processes each shipment's readings.
+        # Inner loop processes each sensor reading.
 
         for reading in readings:
 
@@ -551,13 +313,15 @@ def flatten_json_data(json_data):
                     f"Invalid reading: {shipment_id}"
                 )
 
+            # Extract child sensor values.
 
-            # Extract individual sensor reading values.
+            sensor_timestamp = reading.get(
+                "timestamp"
+            )
 
-            sensor_timestamp = reading.get("timestamp")
-
-            temp_celsius = reading.get("temp_celsius")
-
+            temp_celsius = reading.get(
+                "temp_celsius"
+            )
 
             # is None checks whether a value is missing.
 
@@ -570,13 +334,12 @@ def flatten_json_data(json_data):
                     f"Incomplete reading: {shipment_id}"
                 )
 
-
             # float() is a built-in type conversion function.
 
             temp_celsius = float(temp_celsius)
 
-
-            # Reject non-finite temperature values.
+            # NEW METHOD: math.isfinite()
+            # Rejects invalid numbers such as NaN and infinity.
 
             if not math.isfinite(temp_celsius):
 
@@ -584,11 +347,10 @@ def flatten_json_data(json_data):
                     f"Invalid temperature: {shipment_id}"
                 )
 
-
             # NEW CONCEPT: Relational flattening.
-            # Combine parent shipment metadata with
-            # child sensor details into a single dictionary.
-            # record is a user-defined dictionary variable.
+            # Combine parent metadata and child sensor
+            # details into one relational record.
+            # record is a user-defined dictionary.
 
             record = {
                 "shipment_id": shipment_id,
@@ -599,24 +361,21 @@ def flatten_json_data(json_data):
                 "temp_celsius": temp_celsius
             }
 
-
-            # append() is a built-in list method.
+            # append() is a list method.
             # Adds one record to the end of the list.
 
             flattened_records.append(record)
 
-
     # DataFrame() is a Pandas constructor.
-    # Converts the list of dictionaries into rows and columns.
+    # Converts dictionaries into rows and columns.
     # flattened_df is a user-defined DataFrame variable.
 
     flattened_df = pd.DataFrame(
         flattened_records
     )
 
-
     # NEW PROPERTY: empty
-    # Returns True if the DataFrame has an empty axis.
+    # Checks whether the DataFrame has an empty axis.
 
     if flattened_df.empty:
 
@@ -624,10 +383,9 @@ def flatten_json_data(json_data):
             "No flattened JSON records available"
         )
 
-
     # pd.to_datetime() is a Pandas function.
     # Converts timestamp strings into datetime values.
-    # errors="raise" raises an exception for invalid dates.
+    # errors="raise" raises an error for invalid dates.
 
     flattened_df["sensor_timestamp"] = (
         pd.to_datetime(
@@ -636,7 +394,6 @@ def flatten_json_data(json_data):
             errors="raise"
         )
     )
-
 
     # isna() detects missing values.
     # any() checks whether at least one value is True.
@@ -647,39 +404,31 @@ def flatten_json_data(json_data):
             "Missing sensor timestamp detected"
         )
 
-
     logging.info(
-        "Total flattened sensor readings: %d",
-        len(flattened_df)
-    )
-
-
-    # to_string() converts the DataFrame into readable text.
-    # index=False hides the DataFrame row index.
-
-    logging.info(
-        "Flattened JSON records:\n%s",
-        flattened_df.to_string(index=False)
+        f"Total flattened records: {len(flattened_df)}"
     )
 
     return flattened_df
 
 
 # ------------------------------------------------------------
-# Cold-chain compliance rule evaluation
+# Temperature compliance evaluation
 # ------------------------------------------------------------
 
 # USER-DEFINED FUNCTION
 # Purpose: Classify temperature readings as safe or breached.
+# All three parameters are user-defined.
 
-def evaluate_compliance(flattened_df):
+def evaluate_compliance(
+    flattened_df,
+    min_safe_temp_c,
+    max_safe_temp_c
+):
 
     # copy() creates a separate DataFrame.
     # Avoids modifying the original DataFrame.
-    # compliance_df is a user-defined DataFrame variable.
 
     compliance_df = flattened_df.copy()
-
 
     # BUSINESS RULE:
     # Temperature below 2 C or above 8 C is a breach.
@@ -700,21 +449,17 @@ def evaluate_compliance(flattened_df):
         )
     )
 
-
     # Assign SAFE as the default compliance status.
 
     compliance_df["compliance_status"] = "SAFE"
 
-
     # loc is a Pandas label-based indexer.
-    # Selects rows satisfying the Boolean condition
-    # and updates the specified column.
+    # Updates rows satisfying the Boolean condition.
 
     compliance_df.loc[
         breach_mask,
         "compliance_status"
     ] = "EXCURSION_BREACH"
-
 
     # sum() counts True values in a Boolean Series.
     # True is treated as 1 and False as 0.
@@ -733,143 +478,113 @@ def evaluate_compliance(flattened_df):
         ).sum()
     )
 
-
     logging.info(
-        "Safe temperature readings: %d",
-        safe_count
+        f"Safe readings: {safe_count}"
     )
 
     logging.info(
-        "Temperature excursions detected: %d",
-        breach_count
-    )
-
-    logging.info(
-        "Compliance validation results:\n%s",
-        compliance_df.to_string(index=False)
+        f"Excursion breaches: {breach_count}"
     )
 
     return compliance_df
 
 
 # ------------------------------------------------------------
-# Transactional and idempotent database persistence
+# Transactional database persistence
 # ------------------------------------------------------------
 
 # USER-DEFINED FUNCTION
-# Purpose: Store validated JSON records in PostgreSQL.
+# Purpose: Load validated JSON records into PostgreSQL.
+# conn and compliance_df are user-defined parameters.
 
-def persist_json_data(compliance_df):
+def persist_json_data(conn, compliance_df):
 
-    # engine.begin() starts an atomic transaction.
-    # Successful execution commits the transaction.
-    # An exception automatically rolls it back.
+    # TRUNCATE removes existing staging records.
+    # RESTART IDENTITY resets the serial ID sequence.
+    # This prevents duplicate records during reruns.
 
-    with engine.begin() as conn:
-
-        # TRUNCATE removes existing staging records.
-        # RESTART IDENTITY resets the serial ID sequence.
-        # This prevents duplicate records during reruns.
-
-        conn.exec_driver_sql(
-            """
-            TRUNCATE TABLE stg_json_cold_chain
-            RESTART IDENTITY
-            """
-        )
-
-
-        logging.info(
-            "Existing JSON staging records truncated"
-        )
-
-
-        # to_sql() is a Pandas DataFrame method.
-        # name specifies the target table.
-        # con specifies the database connection.
-        # if_exists="append" inserts records.
-        # index=False excludes the DataFrame index.
-        # method="multi" inserts multiple rows together.
-
-        compliance_df.to_sql(
-            name="stg_json_cold_chain",
-            con=conn,
-            if_exists="append",
-            index=False,
-            method="multi"
-        )
-
-
-        # scalar_one() is a SQLAlchemy result method.
-        # Retrieves exactly one scalar result.
-
-        loaded_count = conn.exec_driver_sql(
-            """
-            SELECT COUNT(*)
-            FROM stg_json_cold_chain
-            """
-        ).scalar_one()
-
-
-        # Verify persisted row count before committing.
-
-        if loaded_count != len(compliance_df):
-
-            raise RuntimeError(
-                "JSON database row count mismatch"
-            )
-
-
-        # Retrieve persisted temperature excursion count.
-
-        breach_count = conn.exec_driver_sql(
-            """
-            SELECT COUNT(*)
-            FROM stg_json_cold_chain
-            WHERE compliance_status = 'EXCURSION_BREACH'
-            """
-        ).scalar_one()
-
-
-        # Calculate expected excursion count.
-
-        expected_breach_count = int(
-            (
-                compliance_df["compliance_status"]
-                == "EXCURSION_BREACH"
-            ).sum()
-        )
-
-
-        # Verify database excursion count.
-
-        if breach_count != expected_breach_count:
-
-            raise RuntimeError(
-                "Temperature excursion count mismatch"
-            )
-
-
-    # Transaction commits after leaving the with block.
-
-    logging.info(
-        "JSON transaction committed successfully"
+    conn.exec_driver_sql(
+        """
+        TRUNCATE TABLE stg_json_cold_chain
+        RESTART IDENTITY
+        """
     )
 
-    logging.info(
-        "Total JSON rows persisted: %d",
-        loaded_count
-    )
+    # to_sql() is a Pandas DataFrame method.
+    # name specifies the target table.
+    # con specifies the database connection.
+    # if_exists="append" inserts into the existing table.
+    # index=False excludes the DataFrame index.
+    # method="multi" inserts multiple rows together.
 
-    logging.info(
-        "Persisted temperature excursions: %d",
-        breach_count
+    compliance_df.to_sql(
+        name="stg_json_cold_chain",
+        con=conn,
+        if_exists="append",
+        index=False,
+        method="multi"
     )
 
 
-    # Return multiple values as a tuple.
+# ------------------------------------------------------------
+# Database validation
+# ------------------------------------------------------------
 
-    return loaded_count, breach_count
+# USER-DEFINED FUNCTION
+# Purpose: Verify persisted records and excursion counts.
+
+def validate_json_data(conn, compliance_df):
+
+    # scalar_one() is a SQLAlchemy result method.
+    # Retrieves exactly one scalar result.
+
+    loaded_count = conn.exec_driver_sql(
+        """
+        SELECT COUNT(*)
+        FROM stg_json_cold_chain
+        """
+    ).scalar_one()
+
+    breach_count = conn.exec_driver_sql(
+        """
+        SELECT COUNT(*)
+        FROM stg_json_cold_chain
+        WHERE compliance_status = 'EXCURSION_BREACH'
+        """
+    ).scalar_one()
+
+    # Calculate expected excursion count.
+
+    expected_breach_count = int(
+        (
+            compliance_df["compliance_status"]
+            == "EXCURSION_BREACH"
+        ).sum()
+    )
+
+    # Verify database row count.
+
+    if loaded_count != len(compliance_df):
+
+        raise RuntimeError(
+            "JSON database row count mismatch"
+        )
+
+    # Verify database excursion count.
+
+    if breach_count != expected_breach_count:
+
+        raise RuntimeError(
+            "Temperature excursion count mismatch"
+        )
+
+    logging.info(
+        f"Total records loaded: {loaded_count}"
+    )
+
+    logging.info(
+        f"Verified excursion breaches: {breach_count}"
+    )
 
 
 # ============================================================
@@ -877,110 +592,331 @@ def persist_json_data(compliance_df):
 # ============================================================
 
 # USER-DEFINED FUNCTION
-# Purpose: Control the execution sequence of the pipeline.
+# Purpose: Control the complete execution sequence.
 
 def main():
 
+    # User-defined variables.
+    # engine=None indicates no database engine exists yet.
+    # current_step identifies the executing step.
+
+    engine = None
+
+    current_step = 1
+
+    start_time = datetime.now().strftime(
+        "%d/%m/%Y %H:%M:%S"
+    )
+
+    logging.info(
+        f"\n{script_name} started at {start_time}"
+    )
+
     try:
 
-        logging.info("STEP 4: JSON SOURCE LOADING")
+        # ----------------------------------------------------
+        # Configuration loading
+        # ----------------------------------------------------
 
-        json_data = read_json_file()
+        logging.info(
+            "\nstep_1: Reading configuration file started."
+        )
 
+        # ConfigParser() creates a configuration reader.
+        # interpolation=None allows literal % characters.
 
-        logging.info("STEP 5: RELATIONAL FLATTENING")
+        config = configparser.ConfigParser(
+            interpolation=None
+        )
 
-        flattened_df = flatten_json_data(
-            json_data
+        # read() reads the external INI file.
+
+        if not config.read(
+            config_path,
+            encoding="utf-8"
+        ):
+
+            raise FileNotFoundError(
+                f"Configuration file not found: {config_path}"
+            )
+
+        # Extract configured file paths.
+
+        json_input_file = (
+            base_dir / config["paths"]["json_input_file"]
+        )
+
+        sql_init_file = (
+            base_dir / config["paths"]["sql_init_file"]
+        )
+
+        # Verify the configured combined log path.
+
+        configured_log_file = (
+            base_dir / config["paths"]["log_file"]
+        )
+
+        if configured_log_file.resolve() != log_file.resolve():
+
+            raise ValueError(
+                "Configured log path does not match project log path"
+            )
+
+        # Extract database credentials.
+
+        host = config["database"]["host"]
+        port = config["database"]["port"]
+        dbname = config["database"]["dbname"]
+        user = config["database"]["user"]
+        password = config["database"]["password"]
+
+        # getfloat() retrieves a configuration value
+        # as a floating-point number.
+
+        min_safe_temp_c = config.getfloat(
+            "compliance",
+            "min_safe_temp_c"
+        )
+
+        max_safe_temp_c = config.getfloat(
+            "compliance",
+            "max_safe_temp_c"
+        )
+
+        # Validate configured temperature thresholds.
+
+        if (
+            not math.isfinite(min_safe_temp_c)
+            or not math.isfinite(max_safe_temp_c)
+            or min_safe_temp_c > max_safe_temp_c
+        ):
+
+            raise ValueError(
+                "Invalid temperature thresholds"
+            )
+
+        logging.info(
+            "step_1 completed successfully."
         )
 
 
+        # ----------------------------------------------------
+        # Database connection
+        # ----------------------------------------------------
+
+        current_step = 2
+
         logging.info(
-            "STEP 6: COLD-CHAIN COMPLIANCE VALIDATION"
+            "\nstep_2: Connecting to PostgreSQL started."
+        )
+
+        # URL.create() constructs a database connection URL.
+
+        database_url = URL.create(
+            drivername="postgresql+psycopg2",
+            username=user,
+            password=password,
+            host=host,
+            port=int(port),
+            database=dbname
+        )
+
+        # create_engine() creates a SQLAlchemy engine.
+
+        engine = create_engine(database_url)
+
+        # connect() establishes a database connection.
+
+        with engine.connect() as conn:
+
+            # Execute a simple query to verify connectivity.
+
+            conn.exec_driver_sql("SELECT 1")
+
+        logging.info(
+            "step_2 connected to PostgreSQL successfully."
+        )
+
+
+        # ----------------------------------------------------
+        # Schema initialization
+        # ----------------------------------------------------
+
+        current_step = 3
+
+        logging.info(
+            "\nstep_3: Initializing staging tables started."
+        )
+
+        # read_text() reads file content as a string.
+
+        sql_script = sql_init_file.read_text(
+            encoding="utf-8"
+        )
+
+        # strip() removes surrounding whitespace.
+
+        if not sql_script.strip():
+
+            raise ValueError(
+                "SQL initialization file is empty"
+            )
+
+        # engine.begin() starts a managed transaction.
+        # exec_driver_sql() executes raw SQL statements.
+
+        with engine.begin() as conn:
+
+            conn.exec_driver_sql(sql_script)
+
+        logging.info(
+            "step_3 completed successfully."
+        )
+
+
+        # ----------------------------------------------------
+        # JSON source loading
+        # ----------------------------------------------------
+
+        current_step = 4
+
+        logging.info(
+            "\nstep_4: Reading JSON file started."
+        )
+
+        json_data = read_json_file(json_input_file)
+
+        logging.info(
+            "step_4 completed successfully."
+        )
+
+
+        # ----------------------------------------------------
+        # Relational flattening
+        # ----------------------------------------------------
+
+        current_step = 5
+
+        logging.info(
+            "\nstep_5: Flattening nested JSON records started."
+        )
+
+        flattened_df = flatten_json_data(json_data)
+
+        logging.info(
+            "step_5 completed successfully."
+        )
+
+
+        # ----------------------------------------------------
+        # Compliance validation
+        # ----------------------------------------------------
+
+        current_step = 6
+
+        logging.info(
+            "\nstep_6: Temperature compliance validation started."
         )
 
         compliance_df = evaluate_compliance(
-            flattened_df
-        )
-
-
-        logging.info(
-            "STEP 7: TRANSACTIONAL DATABASE LOADING"
-        )
-
-
-        # Tuple unpacking assigns returned values
-        # to separate user-defined variables.
-
-        loaded_count, breach_count = (
-            persist_json_data(compliance_df)
-        )
-
-
-        logging.info("STEP 8: EXECUTION SUMMARY")
-
-        logging.info(
-            "Total shipments processed: %d",
-            len(json_data)
+            flattened_df,
+            min_safe_temp_c,
+            max_safe_temp_c
         )
 
         logging.info(
-            "Total readings persisted: %d",
-            loaded_count
+            "step_6 completed successfully."
         )
+
+
+        # ----------------------------------------------------
+        # Database loading and validation
+        # ----------------------------------------------------
+
+        # Both loading and validation occur within
+        # the same atomic database transaction.
+        # If validation fails, loading is rolled back.
+
+        with engine.begin() as conn:
+
+            current_step = 7
+
+            logging.info(
+                "\nstep_7: Loading records into "
+                "stg_json_cold_chain started."
+            )
+
+            persist_json_data(
+                conn,
+                compliance_df
+            )
+
+            logging.info(
+                "step_7 completed successfully."
+            )
+
+            current_step = 8
+
+            logging.info(
+                "\nstep_8: Validating staging table started."
+            )
+
+            validate_json_data(
+                conn,
+                compliance_df
+            )
+
+        # Transaction commits after leaving the with block.
 
         logging.info(
-            "Total safe readings: %d",
-            loaded_count - breach_count
+            "step_8 validation successfully completed."
         )
 
-        logging.info(
-            "Total excursion breaches: %d",
-            breach_count
-        )
-
-        logging.info(
-            "JSON PIPELINE COMPLETED SUCCESSFULLY"
-        )
-
-
-        # Return 0 to indicate successful execution.
+        # Return 0 indicates successful execution.
 
         return 0
 
+    except Exception as error:
 
-    except Exception:
+        # error is a user-defined exception variable.
 
-        logging.exception(
-            "JSON pipeline execution failed"
+        logging.error(
+            f"step_{current_step} failed: {error}"
         )
 
+        logging.error(
+            f"{script_name} failed at "
+            f"{datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"
+        )
 
-        # Return 1 to indicate execution failure.
+        # Return 1 indicates execution failure.
 
         return 1
 
-
     finally:
 
-        # finally executes whether the pipeline
-        # succeeds or fails.
+        # finally executes regardless of success or failure.
+        # dispose() releases database connection resources.
 
-        logging.info("RESOURCE CLEANUP")
+        if engine is not None:
 
-        engine.dispose()
-
-        logging.info(
-            "Database connection resources released"
-        )
-
-        logging.info("=" * 70)
+            engine.dispose()
 
 
 # __name__ is a special Python variable.
-# This condition executes main() when the script
-# is run directly.
+# Executes main() when the script is run directly.
 
 if __name__ == "__main__":
 
-    sys.exit(main())
+    # exit_code is a user-defined variable.
+
+    exit_code = main()
+
+    if exit_code == 0:
+
+        logging.info(
+            f"\n{script_name} completed at "
+            f"{datetime.now().strftime('%d/%m/%Y %H:%M:%S')}\n"
+        )
+
+    sys.exit(exit_code)
